@@ -1,0 +1,156 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    overscroll-behavior-y: none;
+  }
+}
+
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+@keyframes chibi-run {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(-3deg);
+  }
+  50% {
+    transform: translateY(-7px) rotate(3deg);
+  }
+}
+
+@keyframes leg-left {
+  0%,
+  100% {
+    transform: rotate(-22deg) translateY(-1px);
+  }
+  50% {
+    transform: rotate(22deg) translateY(2px);
+  }
+}
+
+@keyframes leg-right {
+  0%,
+  100% {
+    transform: rotate(22deg) translateY(2px);
+  }
+  50% {
+    transform: rotate(-22deg) translateY(-1px);
+  }
+}
+
+@keyframes arm-left {
+  0%,
+  100% {
+    transform: rotate(22deg);
+  }
+  50% {
+    transform: rotate(-22deg);
+  }
+}
+
+@keyframes arm-right {
+  0%,
+  100% {
+    transform: rotate(-22deg);
+  }
+  50% {
+    transform: rotate(22deg);
+  }
+}
+
+@keyframes shadow-pulse {
+  0%,
+  100% {
+    transform: scaleX(1);
+    opacity: 0.25;
+  }
+  50% {
+    transform: scaleX(0.76);
+    opacity: 0.14;
+  }
+}
+
+@keyframes dust-puff {
+  0% {
+    transform: translateX(6px) scale(0.6);
+    opacity: 0;
+  }
+  40% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translateX(-14px) scale(1.25);
+    opacity: 0;
+  }
+}
+
+@keyframes float-slow {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes crown-bounce {
+  0%,
+  100% {
+    transform: translateY(0px) scale(1);
+  }
+  50% {
+    transform: translateY(-4px) scale(1.1);
+  }
+}
+
+.animate-chibi-run {
+  animation: chibi-run 0.56s ease-in-out infinite;
+  transform-origin: 60px 80px;
+}
+
+.animate-leg-left {
+  animation: leg-left 0.42s ease-in-out infinite;
+}
+
+.animate-leg-right {
+  animation: leg-right 0.42s ease-in-out infinite;
+}
+
+.animate-arm-left {
+  animation: arm-left 0.42s ease-in-out infinite;
+}
+
+.animate-arm-right {
+  animation: arm-right 0.42s ease-in-out infinite;
+}
+
+.animate-shadow-pulse {
+  animation: shadow-pulse 0.56s ease-in-out infinite;
+  transform-origin: 60px 118px;
+}
+
+.animate-dust-puff {
+  animation: dust-puff 0.75s ease-out infinite;
+}
+
+.animate-float-slow {
+  animation: float-slow 3.2s ease-in-out infinite;
+}
+
+.animate-crown-bounce {
+  animation: crown-bounce 1.2s ease-in-out infinite;
+}
+
+.btn-game {
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.btn-game:active {
+  transform: translateY(3px);
+}
