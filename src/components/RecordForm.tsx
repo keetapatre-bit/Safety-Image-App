@@ -1,7 +1,7 @@
 /* eslint-disable @next/next/no-img-element */
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Camera,
   CheckCircle2,
@@ -9,6 +9,7 @@ import {
   Loader2,
   Mail,
   Rocket,
+  Save,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -19,6 +20,7 @@ import {
   CreateSafetyRecordInput,
   EmailSendResult,
   MasterOptions,
+  SafetyRecord,
   SafetyStatus,
   UserProfile,
   calculateSafetyScore,
@@ -34,6 +36,7 @@ import { AvatarCustomizer } from "./AvatarCustomizer";
 import { ChibiAvatar } from "./ChibiAvatar";
 
 interface RecordFormProps {
+  records: SafetyRecord[];
   options: MasterOptions;
   existingOwners: string[];
   profiles: UserProfile[];
@@ -42,12 +45,18 @@ interface RecordFormProps {
   storageProvider: "vercel-blob" | "google-drive" | "inline-thumbnail";
   emailProvider: "resend" | "smtp" | "none";
   isAdmin: boolean;
+  onProfileSaved: (message: string) => Promise<void>;
   onSubmitSuccess: (message: string) => Promise<void>;
 }
 
 const AVATAR_STORAGE_KEY = "safety_hero_my_avatar_v1";
 
+function normName(name: string): string {
+  return name.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
 export function RecordForm({
+  records,
   options,
   existingOwners,
   profiles,
@@ -56,6 +65,7 @@ export function RecordForm({
   storageProvider,
   emailProvider,
   isAdmin,
+  onProfileSaved,
   onSubmitSuccess,
 }: RecordFormProps) {
   const [month, setMonth] = useState<string>(getCurrentThaiMonth());
@@ -68,6 +78,9 @@ export function RecordForm({
     hat: "hardhat",
     face: "cute",
   });
+  const [matchedNotice, setMatchedNotice] = useState<string | null>(null);
+  const [savingProfileOnly, setSavingProfileOnly] = useState<boolean>(false);
+
   const [isNearMissText, setIsNearMissText] = useState<boolean>(false);
   const [photoUrl, setPhotoUrl] = useState<string>("");
   const [afterPhotoUrl, setAfterPhotoUrl] = useState<string>("");
@@ -93,8 +106,91 @@ export function RecordForm({
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const afterInputRef = useRef<HTMLInputElement>(null);
 
-  // Restore saved employee avatar from device storage or matched profile
+  // Build unified user lookup from User_Profiles (priority) + Safety_Records (fallback)
+  const userLookup = useMemo(() => {
+    const map = new Map<
+      string,
+      { name: string; department: string; avatarId?: string }
+    >();
+
+    // Records are newest-first; populate fallback department & avatar
+    for (const r of records) {
+      const clean = r.owner.replace(/\s+/g, " ").trim();
+      const k = normName(clean);
+      if (!k) continue;
+      const existing = map.get(k);
+      if (!existing) {
+        map.set(k, {
+          name: clean,
+          department: r.department,
+          avatarId: r.avatarId,
+        });
+      } else {
+        if (!existing.department && r.department) existing.department = r.department;
+        if (!existing.avatarId && r.avatarId) existing.avatarId = r.avatarId;
+      }
+    }
+
+    // Profiles override with the user's latest saved customization
+    for (const p of profiles) {
+      const clean = p.name.replace(/\s+/g, " ").trim();
+      const k = normName(clean);
+      if (!k) continue;
+      const existing = map.get(k);
+      map.set(k, {
+        name: clean,
+        department: p.department || existing?.department || "",
+        avatarId: p.avatarId || existing?.avatarId,
+      });
+    }
+
+    return map;
+  }, [records, profiles]);
+
+  const applyMatchedUser = useCallback(
+    (rawName: string) => {
+      const k = normName(rawName);
+      if (!k) {
+        setMatchedNotice(null);
+        return;
+      }
+      const found = userLookup.get(k);
+      if (found) {
+        if (found.department && options.departments.includes(found.department)) {
+          setDepartment(found.department);
+        }
+        // Uses saved profile/record avatar, OR the exact same deterministic avatar shown on the Race Arena
+        const resolvedAvatar = parseAvatar(found.avatarId, found.name);
+        setAvatarConfig(resolvedAvatar);
+        try {
+          window.localStorage.setItem(
+            AVATAR_STORAGE_KEY,
+            serializeAvatar(resolvedAvatar)
+          );
+        } catch {
+          // Ignore storage errors
+        }
+        setMatchedNotice(
+          `โหลดตัวละครและแผนกเดิมของ "${found.name}" ให้แล้ว (แต่งเพิ่มได้)`
+        );
+        onUserIdentified(found.name);
+      } else {
+        setMatchedNotice(null);
+      }
+    },
+    [userLookup, options.departments, onUserIdentified]
+  );
+
+  // Sync on initial load when currentUserName & data are ready
+  const didInitialHydrate = useRef(false);
   useEffect(() => {
+    if (didInitialHydrate.current) return;
+    if (currentUserName && userLookup.size > 0) {
+      didInitialHydrate.current = true;
+      setOwner(currentUserName);
+      applyMatchedUser(currentUserName);
+      return;
+    }
     try {
       const saved = window.localStorage.getItem(AVATAR_STORAGE_KEY);
       if (saved) {
@@ -103,28 +199,11 @@ export function RecordForm({
     } catch {
       // Ignore storage errors
     }
-  }, []);
+  }, [currentUserName, userLookup, applyMatchedUser]);
 
-  // Auto-load saved department & 3D character when selecting an existing name
   function handleOwnerChange(nextName: string) {
     setOwner(nextName);
-    const cleaned = nextName.replace(/\s+/g, " ").trim().toLowerCase();
-    if (!cleaned) return;
-    const matchedProfile = profiles.find(
-      (p) => p.name.replace(/\s+/g, " ").trim().toLowerCase() === cleaned
-    );
-    if (matchedProfile) {
-      if (
-        matchedProfile.department &&
-        options.departments.includes(matchedProfile.department)
-      ) {
-        setDepartment(matchedProfile.department);
-      }
-      if (matchedProfile.avatarId) {
-        setAvatarConfig(parseAvatar(matchedProfile.avatarId, matchedProfile.name));
-      }
-      onUserIdentified(matchedProfile.name);
-    }
+    applyMatchedUser(nextName);
   }
 
   function handleAvatarChange(next: AvatarConfig) {
@@ -133,6 +212,37 @@ export function RecordForm({
       window.localStorage.setItem(AVATAR_STORAGE_KEY, serializeAvatar(next));
     } catch {
       // Ignore storage errors
+    }
+  }
+
+  async function handleSaveCharacterOnly() {
+    if (!owner.trim()) {
+      setErrorMsg("กรุณาเลือกหรือพิมพ์ชื่อเจ้าของผลงานก่อนบันทึกตัวละคร");
+      return;
+    }
+    setSavingProfileOnly(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch("/api/profiles", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: owner.trim(),
+          department,
+          avatarId: serializeAvatar(avatarConfig),
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(data.error || "บันทึกตัวละครไม่สำเร็จ");
+      onUserIdentified(owner.trim());
+      setMatchedNotice(`อัปเดตตัวละครใหม่ของ "${owner.trim()}" เรียบร้อยแล้ว!`);
+      await onProfileSaved(
+        `อัปเดตตัวละคร 3D ของ ${owner.trim()} บนสนามวิ่งแข่งและทุกหน้าแล้ว!`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "บันทึกตัวละครไม่สำเร็จ");
+    } finally {
+      setSavingProfileOnly(false);
     }
   }
 
@@ -297,7 +407,7 @@ export function RecordForm({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
-      {/* Playful 3D Hero Banner with Live Running Mascots */}
+      {/* Playful 3D Hero Banner */}
       <div className="relative rounded-3xl overflow-hidden shadow-xl border-2 border-white bg-gradient-to-br from-sky-400 via-blue-500 to-emerald-400 p-5 text-white">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex-1 min-w-[200px]">
@@ -312,7 +422,7 @@ export function RecordForm({
             <p className="text-xs text-sky-50 mt-1 leading-relaxed">
               {isAdmin
                 ? "ตรวจสอบและให้คะแนนเพื่อขยับอันดับนักวิ่งบนสนามแบบ Realtime"
-                : "เลือกแต่งตัวละคร 3D ของคุณแล้วส่งรูปได้เลย หลังส่งแล้ว Admin จะตรวจให้คะแนนตามเกณฑ์กิจกรรม"}
+                : "เลือกชื่อของคุณ ระบบจะดึงแผนกและตัวละครเดิมขึ้นมาให้ทันที (หรือแต่งเพิ่มได้ตามใจชอบ!)"}
             </p>
           </div>
           <div className="flex items-end gap-1">
@@ -336,10 +446,7 @@ export function RecordForm({
         </div>
       )}
 
-      {/* 1. Customize Character */}
-      <AvatarCustomizer value={avatarConfig} onChange={handleAvatarChange} />
-
-      {/* 2. Reporter Info */}
+      {/* 1. Reporter Info FIRST (so picking name immediately loads their saved avatar below!) */}
       <div className="rounded-3xl bg-white p-5 shadow-md border-2 border-sky-100 space-y-4">
         <div className="flex items-center gap-2.5">
           <span className="flex h-8 w-8 items-center justify-center rounded-2xl bg-sky-500 text-white font-extrabold text-sm shadow-sm">
@@ -348,6 +455,32 @@ export function RecordForm({
           <h2 className="text-base font-extrabold text-slate-800">
             ข้อมูลนักวิ่ง (ผู้ส่งผลงาน)
           </h2>
+        </div>
+
+        <div>
+          <label className="block text-xs font-bold text-slate-600 mb-1.5">
+            🧑‍🔧 ชื่อเจ้าของผลงาน <span className="text-rose-500">*</span>
+          </label>
+          <input
+            type="text"
+            list="owner-suggestions"
+            value={owner}
+            onChange={(e) => handleOwnerChange(e.target.value)}
+            placeholder="เลือกหรือพิมพ์ชื่อ-นามสกุลของคุณ (จำแผนกและตัวละครให้อัตโนมัติ)"
+            required
+            className="w-full rounded-2xl border-2 border-purple-200 bg-purple-50/30 px-3.5 py-2.5 text-sm font-semibold text-slate-900 placeholder:text-slate-400 focus:border-purple-500 focus:bg-white focus:outline-none"
+          />
+          <datalist id="owner-suggestions">
+            {existingOwners.map((name) => (
+              <option key={name} value={name} />
+            ))}
+          </datalist>
+          {matchedNotice && (
+            <p className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-0.5 text-[11px] font-bold text-emerald-700">
+              <Sparkles className="h-3 w-3" />
+              {matchedNotice}
+            </p>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -385,26 +518,28 @@ export function RecordForm({
             </select>
           </div>
         </div>
+      </div>
 
-        <div>
-          <label className="block text-xs font-bold text-slate-600 mb-1.5">
-            🧑‍🔧 ชื่อเจ้าของผลงาน <span className="text-rose-500">*</span>
-          </label>
-          <input
-            type="text"
-            list="owner-suggestions"
-            value={owner}
-            onChange={(e) => handleOwnerChange(e.target.value)}
-            placeholder="เลือกหรือพิมพ์ชื่อ-นามสกุลของคุณ (จำแผนกและตัวละครให้อัตโนมัติ)"
-            required
-            className="w-full rounded-2xl border-2 border-purple-200 bg-purple-50/30 px-3.5 py-2.5 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:border-purple-500 focus:bg-white focus:outline-none"
-          />
-          <datalist id="owner-suggestions">
-            {existingOwners.map((name) => (
-              <option key={name} value={name} />
-            ))}
-          </datalist>
-        </div>
+      {/* 2. Character Customizer (auto-loaded from user's saved character, plus Save button!) */}
+      <div className="space-y-2">
+        <AvatarCustomizer value={avatarConfig} onChange={handleAvatarChange} />
+        {owner.trim() && (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={savingProfileOnly}
+              onClick={() => void handleSaveCharacterOnly()}
+              className="btn-game inline-flex items-center gap-1.5 rounded-2xl bg-sky-500 hover:bg-sky-600 border-b-2 border-sky-700 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-sm disabled:opacity-50"
+            >
+              {savingProfileOnly ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
+              บันทึกตัวละครนี้ให้ &ldquo;{owner.trim()}&rdquo; ทันที
+            </button>
+          </div>
+        )}
       </div>
 
       {/* 3. Photo & Description */}
@@ -546,7 +681,7 @@ export function RecordForm({
         </div>
       </div>
 
-      {/* 3. Assignee & Company Email Notification */}
+      {/* 4. Assignee & Company Email Notification */}
       <div className="rounded-3xl bg-white p-5 shadow-md border-2 border-indigo-100 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -612,7 +747,7 @@ export function RecordForm({
         )}
       </div>
 
-      {/* 4. Admin-only Scoring & Status Section */}
+      {/* 5. Admin-only Scoring & Status Section */}
       {isAdmin && (
         <div className="rounded-3xl bg-white p-5 shadow-md border-2 border-emerald-300 space-y-4">
           <div className="flex items-center justify-between">

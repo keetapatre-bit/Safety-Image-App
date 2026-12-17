@@ -434,6 +434,7 @@ export function SafetyAppShell() {
         {activeTab === "form" && (
           <div className="mx-auto max-w-2xl">
             <RecordForm
+              records={records}
               options={options}
               existingOwners={existingOwners}
               profiles={profiles}
@@ -442,6 +443,10 @@ export function SafetyAppShell() {
               storageProvider={storageProvider}
               emailProvider={emailProvider}
               isAdmin={isAdmin}
+              onProfileSaved={async (msg) => {
+                showToast(msg);
+                await refreshAll();
+              }}
               onSubmitSuccess={async (msg) => {
                 showToast(msg);
                 await refreshAll();
@@ -455,6 +460,7 @@ export function SafetyAppShell() {
           <RecordList
             records={records}
             options={options}
+            profiles={profiles}
             isAdmin={isAdmin}
             onSelectRecord={(rec) => setSelectedRecord(rec)}
           />

@@ -12,13 +12,19 @@ import {
   Search,
   SlidersHorizontal,
 } from "lucide-react";
-import { MasterOptions, SafetyRecord, SafetyStatus } from "@/types/safety";
+import {
+  MasterOptions,
+  SafetyRecord,
+  SafetyStatus,
+  UserProfile,
+} from "@/types/safety";
 import { parseAvatar } from "@/lib/avatars";
 import { ChibiAvatar } from "./ChibiAvatar";
 
 interface RecordListProps {
   records: SafetyRecord[];
   options: MasterOptions;
+  profiles?: UserProfile[];
   isAdmin: boolean;
   onSelectRecord: (record: SafetyRecord) => void;
 }
@@ -59,6 +65,7 @@ export function StatusBadge({ status }: { status: SafetyStatus }) {
 export function RecordList({
   records,
   options,
+  profiles = [],
   isAdmin,
   onSelectRecord,
 }: RecordListProps) {
@@ -67,6 +74,16 @@ export function RecordList({
   const [deptFilter, setDeptFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState<"ALL" | SafetyStatus>("ALL");
   const [onlyPendingReview, setOnlyPendingReview] = useState(false);
+
+  const profileAvatarMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const p of profiles) {
+      if (p.avatarId) {
+        m.set(p.name.replace(/\s+/g, " ").trim().toLowerCase(), p.avatarId);
+      }
+    }
+    return m;
+  }, [profiles]);
 
   const pendingReviewCount = useMemo(
     () => records.filter((r) => r.totalScore === 0).length,
@@ -250,7 +267,11 @@ export function RecordList({
           {filtered.map((record) => {
             const hasImage = isRenderableImage(record.photoUrl);
             const isPendingScore = record.totalScore === 0;
-            const avatarCfg = parseAvatar(record.avatarId, record.owner);
+            const latestAvatarId =
+              profileAvatarMap.get(
+                record.owner.replace(/\s+/g, " ").trim().toLowerCase()
+              ) || record.avatarId;
+            const avatarCfg = parseAvatar(latestAvatarId, record.owner);
 
             return (
               <button
