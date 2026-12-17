@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Settings,
   ShieldCheck,
+  ShoppingBag,
   Trophy,
   Zap,
 } from "lucide-react";
@@ -17,8 +18,14 @@ import {
   DEFAULT_MONTHS,
   DEFAULT_STATUSES,
   MasterOptions,
+  MonthlyChampionGrant,
   RecordsApiResponse,
+  RedemptionOrder,
+  RewardItem,
+  RewardTier,
   SafetyRecord,
+  ShopApiResponse,
+  UserProfile,
 } from "@/types/safety";
 import { RecordForm } from "./RecordForm";
 import { RecordList } from "./RecordList";
@@ -26,8 +33,16 @@ import { RecordModal } from "./RecordModal";
 import { DashboardView } from "./DashboardView";
 import { SettingsView } from "./SettingsView";
 import { AdminLoginModal } from "./AdminLoginModal";
+import { RewardShopView } from "./RewardShopView";
+import { ChampionPopupModal } from "./ChampionPopupModal";
 
-type TabKey = "form" | "list" | "dashboard" | "settings";
+type TabKey = "form" | "list" | "dashboard" | "shop" | "settings";
+
+const USER_NAME_STORAGE_KEY = "safety_hero_user_name_v1";
+
+function normName(name: string): string {
+  return name.replace(/\s+/g, " ").trim().toLowerCase();
+}
 
 export function SafetyAppShell() {
   const [activeTab, setActiveTab] = useState<TabKey>("dashboard");
@@ -36,14 +51,36 @@ export function SafetyAppShell() {
     departments: DEFAULT_DEPARTMENTS,
     months: DEFAULT_MONTHS,
     statuses: DEFAULT_STATUSES,
+    assignees: [],
   });
   const [mode, setMode] = useState<"google-sheets" | "demo">("demo");
   const [storageProvider, setStorageProvider] = useState<
     "vercel-blob" | "google-drive" | "inline-thumbnail"
   >("inline-thumbnail");
+  const [emailProvider, setEmailProvider] = useState<
+    "resend" | "smtp" | "none"
+  >("none");
   const [sheetName, setSheetName] = useState<string>("Safety_Records");
   const [spreadsheetUrl, setSpreadsheetUrl] = useState<string | undefined>(
     undefined
+  );
+
+  // Shop, Champions & Profiles State
+  const [rewards, setRewards] = useState<RewardItem[]>([]);
+  const [redemptions, setRedemptions] = useState<RedemptionOrder[]>([]);
+  const [champions, setChampions] = useState<MonthlyChampionGrant[]>([]);
+  const [profiles, setProfiles] = useState<UserProfile[]>([]);
+  const [adminNotifyEmail, setAdminNotifyEmail] = useState<string>(
+    "keetapat.ree@kp-sugargroup.com"
+  );
+  const [currentUserName, setCurrentUserName] = useState<string>("");
+  const [shopInitialTier, setShopInitialTier] = useState<"ALL" | RewardTier>(
+    "ALL"
+  );
+  const [championPopupGrant, setChampionPopupGrant] =
+    useState<MonthlyChampionGrant | null>(null);
+  const [dismissedGrantIds, setDismissedGrantIds] = useState<Set<string>>(
+    () => new Set()
   );
 
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
@@ -62,7 +99,27 @@ export function SafetyAppShell() {
     setToast(msg);
     setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 3500);
+    }, 4500);
+  }, []);
+
+  // Load remembered employee name on startup
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(USER_NAME_STORAGE_KEY);
+      if (saved) setCurrentUserName(saved);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const handleSelectUserName = useCallback((name: string) => {
+    const clean = name.replace(/\s+/g, " ").trim();
+    setCurrentUserName(clean);
+    try {
+      if (clean) window.localStorage.setItem(USER_NAME_STORAGE_KEY, clean);
+    } catch {
+      // Ignore storage errors
+    }
   }, []);
 
   const fetchAdminStatus = useCallback(async () => {
@@ -80,6 +137,21 @@ export function SafetyAppShell() {
     }
   }, []);
 
+  const fetchShop = useCallback(async () => {
+    try {
+      const res = await fetch("/api/shop", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as ShopApiResponse;
+      setRewards(data.rewards ?? []);
+      setRedemptions(data.redemptions ?? []);
+      setChampions(data.champions ?? []);
+      setProfiles(data.profiles ?? []);
+      if (data.adminNotifyEmail) setAdminNotifyEmail(data.adminNotifyEmail);
+    } catch {
+      // Non-fatal shop fetch error
+    }
+  }, []);
+
   const fetchRecords = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     setLoadError(null);
@@ -93,6 +165,7 @@ export function SafetyAppShell() {
       if (data.options) setOptions(data.options);
       setMode(data.mode);
       setStorageProvider(data.storageProvider);
+      setEmailProvider(data.emailProvider ?? "none");
       setSheetName(data.sheetName);
       setSpreadsheetUrl(data.spreadsheetUrl);
     } catch (err) {
@@ -104,18 +177,40 @@ export function SafetyAppShell() {
     }
   }, []);
 
-  useEffect(() => {
-    void Promise.all([fetchRecords(), fetchAdminStatus()]);
-  }, [fetchRecords, fetchAdminStatus]);
+  const refreshAll = useCallback(
+    async (silent = false) => {
+      await Promise.all([fetchRecords(silent), fetchShop()]);
+    },
+    [fetchRecords, fetchShop]
+  );
 
-  // Realtime auto-refresh every 30s when viewing the Race Arena Dashboard
+  useEffect(() => {
+    void Promise.all([fetchRecords(), fetchShop(), fetchAdminStatus()]);
+  }, [fetchRecords, fetchShop, fetchAdminStatus]);
+
+  // Realtime auto-refresh every 30s when viewing Race Arena
   useEffect(() => {
     if (activeTab !== "dashboard") return;
     const timer = setInterval(() => {
-      void fetchRecords(true);
+      void refreshAll(true);
     }, 30000);
     return () => clearInterval(timer);
-  }, [activeTab, fetchRecords]);
+  }, [activeTab, refreshAll]);
+
+  // Auto-trigger Monthly Champion Celebration Popup if current user won an unclaimed VIP prize!
+  useEffect(() => {
+    if (!currentUserName.trim() || champions.length === 0) return;
+    const key = normName(currentUserName);
+    const grant = champions.find(
+      (c) =>
+        normName(c.winnerName) === key &&
+        c.status === "available" &&
+        !dismissedGrantIds.has(c.id)
+    );
+    if (grant) {
+      setChampionPopupGrant(grant);
+    }
+  }, [currentUserName, champions, dismissedGrantIds]);
 
   async function handleAdminLogout() {
     await fetch("/api/auth/admin", { method: "DELETE" });
@@ -124,16 +219,17 @@ export function SafetyAppShell() {
   }
 
   const existingOwners = useMemo(() => {
-    return Array.from(
-      new Set(
-        records
-          .map((r) => r.owner.replace(/\s+/g, " ").trim())
-          .filter(Boolean)
-      )
-    ).sort();
-  }, [records]);
+    const names = new Set<string>();
+    for (const p of profiles) {
+      if (p.name.trim()) names.add(p.name.replace(/\s+/g, " ").trim());
+    }
+    for (const r of records) {
+      if (r.owner.trim()) names.add(r.owner.replace(/\s+/g, " ").trim());
+    }
+    return Array.from(names).sort();
+  }, [records, profiles]);
 
-  const totalTeamXp = useMemo(
+  const totalTeamPoints = useMemo(
     () => records.reduce((sum, r) => sum + r.totalScore, 0),
     [records]
   );
@@ -142,6 +238,22 @@ export function SafetyAppShell() {
     () => records.filter((r) => r.totalScore === 0).length,
     [records]
   );
+
+  const pendingRedemptionCount = useMemo(
+    () => redemptions.filter((o) => o.status === "pending").length,
+    [redemptions]
+  );
+
+  const currentUserChampionProfile = useMemo(() => {
+    if (!championPopupGrant) return { avatarId: undefined, department: "" };
+    const k = normName(championPopupGrant.winnerName);
+    const prof = profiles.find((p) => normName(p.name) === k);
+    const rec = records.find((r) => normName(r.owner) === k);
+    return {
+      avatarId: prof?.avatarId || rec?.avatarId,
+      department: prof?.department || rec?.department || "",
+    };
+  }, [championPopupGrant, profiles, records]);
 
   const navItems: Array<{
     key: TabKey;
@@ -152,6 +264,13 @@ export function SafetyAppShell() {
     activeGradient: string;
   }> = [
     {
+      key: "dashboard",
+      label: "สนามวิ่งแข่ง",
+      shortLabel: "สนามแข่ง",
+      icon: Trophy,
+      activeGradient: "from-amber-400 to-orange-500",
+    },
+    {
       key: "form",
       label: "ส่งผลงาน",
       shortLabel: "ส่งเรื่อง",
@@ -160,22 +279,26 @@ export function SafetyAppShell() {
     },
     {
       key: "list",
-      label: "รายการทั้งหมด",
+      label: "รายการ",
       shortLabel: "รายการ",
       icon: ClipboardList,
       badge: pendingReviewCount > 0 ? pendingReviewCount : undefined,
       activeGradient: "from-sky-400 to-blue-500",
     },
     {
-      key: "dashboard",
-      label: "สนามวิ่งแข่ง",
-      shortLabel: "สนามแข่ง",
-      icon: Trophy,
-      activeGradient: "from-amber-400 to-orange-500",
+      key: "shop",
+      label: "ร้านค้า",
+      shortLabel: "ร้านค้า",
+      icon: ShoppingBag,
+      badge:
+        isAdmin && pendingRedemptionCount > 0
+          ? pendingRedemptionCount
+          : undefined,
+      activeGradient: "from-pink-500 to-rose-500",
     },
     {
       key: "settings",
-      label: "ตั้งค่าระบบ",
+      label: "ตั้งค่า",
       shortLabel: "ตั้งค่า",
       icon: Settings,
       activeGradient: "from-violet-400 to-purple-500",
@@ -203,7 +326,7 @@ export function SafetyAppShell() {
                 />
                 <span className="text-[11px] font-semibold text-slate-500 truncate">
                   {isAdmin
-                    ? "โหมด Admin (ให้คะแนนได้)"
+                    ? "โหมด Admin (ให้คะแนน/อนุมัติได้)"
                     : mode === "google-sheets"
                     ? "Google Sheets Live"
                     : "Safety Promotion • Demo"}
@@ -213,7 +336,7 @@ export function SafetyAppShell() {
           </div>
 
           {/* Desktop Navigation Pills */}
-          <nav className="hidden md:flex items-center gap-1.5 bg-sky-50/90 p-1.5 rounded-2xl border border-sky-200/70">
+          <nav className="hidden md:flex items-center gap-1 bg-sky-50/90 p-1.5 rounded-2xl border border-sky-200/70">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.key;
@@ -222,7 +345,7 @@ export function SafetyAppShell() {
                   key={item.key}
                   type="button"
                   onClick={() => setActiveTab(item.key)}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold transition ${
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-extrabold transition ${
                     active
                       ? `bg-gradient-to-r ${item.activeGradient} text-white shadow-md`
                       : "text-slate-600 hover:bg-white hover:text-slate-900"
@@ -244,7 +367,7 @@ export function SafetyAppShell() {
           <div className="flex items-center gap-1.5 shrink-0">
             <div className="hidden sm:inline-flex items-center gap-1 rounded-full bg-amber-100 border-2 border-amber-300 px-3 py-1 text-xs font-extrabold text-amber-900">
               <Zap className="h-3.5 w-3.5 fill-amber-500 text-amber-500" />
-              {totalTeamXp} คะแนน
+              {totalTeamPoints} คะแนน
             </div>
 
             {isAdmin ? (
@@ -271,7 +394,7 @@ export function SafetyAppShell() {
 
             <button
               type="button"
-              onClick={() => void fetchRecords()}
+              onClick={() => void refreshAll()}
               disabled={loading}
               className="inline-flex items-center justify-center rounded-2xl border-2 border-sky-200 bg-white p-2 text-sky-600 hover:bg-sky-50 shadow-sm"
               title="รีเฟรชข้อมูล"
@@ -286,7 +409,7 @@ export function SafetyAppShell() {
 
       {/* Toast Notification */}
       {toast && (
-        <div className="fixed top-20 right-4 z-50 rounded-2xl bg-slate-900 text-white border-2 border-amber-400 px-4 py-3 text-sm font-bold shadow-xl">
+        <div className="fixed top-20 right-4 z-50 max-w-md rounded-2xl bg-slate-900 text-white border-2 border-amber-400 px-4 py-3 text-xs sm:text-sm font-bold shadow-xl">
           ✨ {toast}
         </div>
       )}
@@ -300,16 +423,28 @@ export function SafetyAppShell() {
           </div>
         )}
 
+        {activeTab === "dashboard" && (
+          <DashboardView
+            records={records}
+            options={options}
+            profiles={profiles}
+          />
+        )}
+
         {activeTab === "form" && (
           <div className="mx-auto max-w-2xl">
             <RecordForm
               options={options}
               existingOwners={existingOwners}
+              profiles={profiles}
+              currentUserName={currentUserName}
+              onUserIdentified={handleSelectUserName}
               storageProvider={storageProvider}
+              emailProvider={emailProvider}
               isAdmin={isAdmin}
               onSubmitSuccess={async (msg) => {
                 showToast(msg);
-                await fetchRecords();
+                await refreshAll();
                 setActiveTab(isAdmin ? "dashboard" : "list");
               }}
             />
@@ -325,8 +460,27 @@ export function SafetyAppShell() {
           />
         )}
 
-        {activeTab === "dashboard" && (
-          <DashboardView records={records} options={options} />
+        {activeTab === "shop" && (
+          <RewardShopView
+            key={shopInitialTier}
+            records={records}
+            options={options}
+            rewards={rewards}
+            redemptions={redemptions}
+            champions={champions}
+            profiles={profiles}
+            currentUserName={currentUserName}
+            onSelectUserName={handleSelectUserName}
+            isAdmin={isAdmin}
+            storageProvider={storageProvider}
+            adminNotifyEmail={adminNotifyEmail}
+            initialTier={shopInitialTier}
+            onShowChampionPopup={(grant) => setChampionPopupGrant(grant)}
+            onDataChanged={async (msg) => {
+              showToast(msg);
+              await refreshAll();
+            }}
+          />
         )}
 
         {activeTab === "settings" && (
@@ -334,6 +488,7 @@ export function SafetyAppShell() {
             <SettingsView
               mode={mode}
               storageProvider={storageProvider}
+              emailProvider={emailProvider}
               sheetName={sheetName}
               spreadsheetUrl={spreadsheetUrl}
               isAdmin={isAdmin}
@@ -341,16 +496,16 @@ export function SafetyAppShell() {
               onAdminLogout={handleAdminLogout}
               onSetupSuccess={async (msg) => {
                 showToast(msg);
-                await fetchRecords();
+                await refreshAll();
               }}
             />
           </div>
         )}
       </main>
 
-      {/* Floating Mobile Pill Dock Navigation (matching Image 1 & 3) */}
-      <div className="md:hidden fixed bottom-3 inset-x-3 z-30 pb-safe pointer-events-none">
-        <nav className="pointer-events-auto mx-auto max-w-md rounded-full bg-white/95 backdrop-blur-md border-2 border-sky-200 shadow-2xl grid grid-cols-4 p-1.5 gap-1">
+      {/* Floating Mobile Pill Dock Navigation (5 tabs) */}
+      <div className="md:hidden fixed bottom-3 inset-x-2 z-30 pb-safe pointer-events-none">
+        <nav className="pointer-events-auto mx-auto max-w-md rounded-full bg-white/95 backdrop-blur-md border-2 border-sky-200 shadow-2xl grid grid-cols-5 p-1 gap-0.5">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.key;
@@ -366,9 +521,9 @@ export function SafetyAppShell() {
                 }`}
               >
                 <div className="relative">
-                  <Icon className="h-5 w-5" />
+                  <Icon className="h-4 w-4" />
                   {item.badge !== undefined && (
-                    <span className="absolute -top-1.5 -right-2.5 rounded-full bg-rose-500 border border-white px-1.5 text-[10px] font-extrabold text-white leading-tight">
+                    <span className="absolute -top-1.5 -right-2.5 rounded-full bg-rose-500 border border-white px-1 text-[9px] font-extrabold text-white leading-tight">
                       {item.badge}
                     </span>
                   )}
@@ -388,12 +543,36 @@ export function SafetyAppShell() {
           record={selectedRecord}
           options={options}
           storageProvider={storageProvider}
+          emailProvider={emailProvider}
           isAdmin={isAdmin}
           onRequestAdminLogin={() => setShowAdminLogin(true)}
           onClose={() => setSelectedRecord(null)}
           onUpdated={async (msg) => {
             showToast(msg);
-            await fetchRecords();
+            await refreshAll();
+          }}
+        />
+      )}
+
+      {/* Monthly Champion Celebration Popup */}
+      {championPopupGrant && (
+        <ChampionPopupModal
+          grant={championPopupGrant}
+          avatarId={currentUserChampionProfile.avatarId}
+          department={currentUserChampionProfile.department}
+          onGoChoosePrize={() => {
+            setDismissedGrantIds((prev) =>
+              new Set(prev).add(championPopupGrant.id)
+            );
+            setChampionPopupGrant(null);
+            setShopInitialTier("special");
+            setActiveTab("shop");
+          }}
+          onClose={() => {
+            setDismissedGrantIds((prev) =>
+              new Set(prev).add(championPopupGrant.id)
+            );
+            setChampionPopupGrant(null);
           }}
         />
       )}
@@ -405,7 +584,7 @@ export function SafetyAppShell() {
           onClose={() => setShowAdminLogin(false)}
           onSuccess={async () => {
             await fetchAdminStatus();
-            showToast("เข้าสู่ระบบ Admin สำเร็จ! ให้คะแนนแล้วดูตัวละครวิ่งได้เลย");
+            showToast("เข้าสู่ระบบ Admin สำเร็จ!");
           }}
         />
       )}

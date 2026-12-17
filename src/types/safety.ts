@@ -1,5 +1,10 @@
 export type SafetyStatus = "Finish" | "Unfinish" | "In progress";
 
+export interface AssigneeOption {
+  name: string;
+  email: string;
+}
+
 export interface SafetyRecord {
   id: string;
   rowNumber?: number;
@@ -19,6 +24,8 @@ export interface SafetyRecord {
   createdAt: string;
   updatedAt: string;
   avatarId?: string;
+  assigneeName?: string;
+  assigneeEmail?: string;
 }
 
 export interface CreateSafetyRecordInput {
@@ -35,6 +42,8 @@ export interface CreateSafetyRecordInput {
   status?: SafetyStatus;
   afterPhotoUrl?: string;
   avatarId?: string;
+  assigneeName?: string;
+  assigneeEmail?: string;
 }
 
 export interface UpdateSafetyRecordInput {
@@ -51,12 +60,24 @@ export interface UpdateSafetyRecordInput {
   status?: SafetyStatus;
   afterPhotoUrl?: string;
   avatarId?: string;
+  assigneeName?: string;
+  assigneeEmail?: string;
+  notifyAssignee?: boolean;
 }
 
 export interface MasterOptions {
   departments: string[];
   months: string[];
   statuses: SafetyStatus[];
+  assignees: AssigneeOption[];
+}
+
+export interface EmailSendResult {
+  attempted: boolean;
+  sent: boolean;
+  provider: "resend" | "smtp" | "none";
+  recipient?: string;
+  error?: string;
 }
 
 export interface RecordsApiResponse {
@@ -64,8 +85,79 @@ export interface RecordsApiResponse {
   options: MasterOptions;
   mode: "google-sheets" | "demo";
   storageProvider: "vercel-blob" | "google-drive" | "inline-thumbnail";
+  emailProvider: "resend" | "smtp" | "none";
   sheetName: string;
   spreadsheetUrl?: string;
+}
+
+// ============================================================================
+// Reward Shop, Shopping Cart, Monthly Champions & User Profiles
+// ============================================================================
+export type RewardTier = "small" | "medium" | "large" | "special";
+
+export interface RewardItem {
+  id: string;
+  rowNumber?: number;
+  name: string;
+  tier: RewardTier;
+  cost: number; // 3, 5, 10, or 0 for special champion prize
+  stock: number;
+  imageUrl: string;
+  active: boolean;
+  updatedAt: string;
+}
+
+export interface RedemptionLineItem {
+  rewardId: string;
+  name: string;
+  tier: RewardTier;
+  qty: number;
+  cost: number;
+}
+
+export type RedemptionStatus = "pending" | "approved" | "rejected";
+
+export interface RedemptionOrder {
+  id: string;
+  rowNumber?: number;
+  createdAt: string;
+  userName: string;
+  department: string;
+  items: RedemptionLineItem[];
+  summary: string;
+  totalCost: number;
+  championGrantId?: string;
+  status: RedemptionStatus;
+  updatedAt: string;
+}
+
+export type ChampionGrantStatus = "available" | "reserved" | "claimed";
+
+export interface MonthlyChampionGrant {
+  id: string;
+  rowNumber?: number;
+  month: string;
+  winnerName: string;
+  score: number;
+  status: ChampionGrantStatus;
+  announcedAt: string;
+}
+
+export interface UserProfile {
+  name: string;
+  rowNumber?: number;
+  department: string;
+  avatarId: string;
+  updatedAt: string;
+}
+
+export interface ShopApiResponse {
+  rewards: RewardItem[];
+  redemptions: RedemptionOrder[];
+  champions: MonthlyChampionGrant[];
+  profiles: UserProfile[];
+  mode: "google-sheets" | "demo";
+  adminNotifyEmail: string;
 }
 
 export const CHECK_MARK = "ü";

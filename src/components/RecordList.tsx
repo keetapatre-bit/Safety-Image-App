@@ -104,6 +104,8 @@ export function RecordList({
       "คะแนนรวม",
       "ข้อเสนอแนะ/การแก้ไข",
       "สถานะ",
+      "ผู้รับผิดชอบ",
+      "อีเมลผู้รับผิดชอบ",
     ];
     const escapeCsv = (val: string | number) =>
       `"${String(val).replace(/"/g, '""')}"`;
@@ -122,6 +124,8 @@ export function RecordList({
         r.totalScore,
         r.correctiveAction,
         r.status,
+        r.assigneeName ?? "",
+        r.assigneeEmail ?? "",
       ]
         .map(escapeCsv)
         .join(",")
@@ -302,6 +306,11 @@ export function RecordList({
                     <p className="mt-1 text-xs text-slate-600 line-clamp-2 leading-relaxed">
                       {record.description}
                     </p>
+                    {(record.assigneeName || record.assigneeEmail) && (
+                      <p className="mt-1 text-[11px] font-bold text-indigo-700 truncate">
+                        📧 ผู้รับผิดชอบ: {record.assigneeName || record.assigneeEmail}
+                      </p>
+                    )}
                   </div>
                 </div>
 

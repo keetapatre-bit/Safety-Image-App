@@ -11,13 +11,14 @@ import {
   Users,
   Zap,
 } from "lucide-react";
-import { MasterOptions, SafetyRecord } from "@/types/safety";
+import { MasterOptions, SafetyRecord, UserProfile } from "@/types/safety";
 import { getCharacterMeta, parseAvatar } from "@/lib/avatars";
 import { ChibiAvatar } from "./ChibiAvatar";
 
 interface DashboardViewProps {
   records: SafetyRecord[];
   options: MasterOptions;
+  profiles?: UserProfile[];
 }
 
 interface RacerEntry {
@@ -30,11 +31,25 @@ interface RacerEntry {
   avatarId?: string;
 }
 
-export function DashboardView({ records, options }: DashboardViewProps) {
+export function DashboardView({
+  records,
+  options,
+  profiles = [],
+}: DashboardViewProps) {
   const [selectedMonth, setSelectedMonth] = useState<string>("ALL");
   const [raceMode, setRaceMode] = useState<"people" | "departments">("people");
   const [selectedRacerId, setSelectedRacerId] = useState<string | null>(null);
   const [replaying, setReplaying] = useState<boolean>(false);
+
+  const profileAvatarMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const p of profiles) {
+      if (p.avatarId) {
+        m.set(p.name.replace(/\s+/g, " ").trim().toLowerCase(), p.avatarId);
+      }
+    }
+    return m;
+  }, [profiles]);
 
   const scoped = useMemo(() => {
     if (selectedMonth === "ALL") return records;
@@ -57,12 +72,14 @@ export function DashboardView({ records, options }: DashboardViewProps) {
       if (r.totalScore > 0) {
         const normalizedOwner =
           r.owner.replace(/\s+/g, " ").trim() || "ไม่ระบุชื่อ";
+        const latestAvatar =
+          profileAvatarMap.get(normalizedOwner.toLowerCase()) || r.avatarId;
         const prevOwner = ownerMap.get(normalizedOwner);
         if (prevOwner) {
           prevOwner.score += r.totalScore;
           prevOwner.count += 1;
           if (r.status === "Finish") prevOwner.finished += 1;
-          if (!prevOwner.avatarId && r.avatarId) prevOwner.avatarId = r.avatarId;
+          if (latestAvatar) prevOwner.avatarId = latestAvatar;
         } else {
           ownerMap.set(normalizedOwner, {
             id: `owner-${normalizedOwner}`,
@@ -71,7 +88,7 @@ export function DashboardView({ records, options }: DashboardViewProps) {
             score: r.totalScore,
             count: 1,
             finished: r.status === "Finish" ? 1 : 0,
-            avatarId: r.avatarId,
+            avatarId: latestAvatar,
           });
         }
 
@@ -113,7 +130,7 @@ export function DashboardView({ records, options }: DashboardViewProps) {
       people,
       departments,
     };
-  }, [scoped]);
+  }, [scoped, profileAvatarMap]);
 
   const racers = raceMode === "people" ? stats.people : stats.departments;
   const maxScore = racers[0]?.score || 1;

@@ -240,6 +240,8 @@ export function createDemoRecord(input: CreateSafetyRecordInput): SafetyRecord {
     createdAt: now,
     updatedAt: now,
     avatarId: input.avatarId?.trim() || undefined,
+    assigneeName: input.assigneeName?.trim() || undefined,
+    assigneeEmail: input.assigneeEmail?.trim() || undefined,
   };
   demoStore = [record, ...demoStore];
   return record;
@@ -282,6 +284,14 @@ export function updateDemoRecord(
       input.afterPhotoUrl !== undefined
         ? input.afterPhotoUrl.trim()
         : current.afterPhotoUrl,
+    assigneeName:
+      input.assigneeName !== undefined
+        ? input.assigneeName.trim() || undefined
+        : current.assigneeName,
+    assigneeEmail:
+      input.assigneeEmail !== undefined
+        ? input.assigneeEmail.trim() || undefined
+        : current.assigneeEmail,
     updatedAt: new Date().toISOString(),
   };
 

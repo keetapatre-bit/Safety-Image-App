@@ -6,6 +6,7 @@ import {
   DEFAULT_STATUSES,
   CreateSafetyRecordInput,
   RecordsApiResponse,
+  SafetyRecord,
 } from "@/types/safety";
 import {
   createRecordInSheet,
@@ -13,17 +14,26 @@ import {
   getRecordsSheetName,
   getSpreadsheetId,
   getStorageProvider,
+  initializeSpreadsheet,
   isGoogleSheetsConfigured,
   listRecordsFromSheet,
 } from "@/lib/google-sheets";
 import { createDemoRecord, listDemoRecords } from "@/lib/demo-store";
 import { isAdminAuthenticated } from "@/lib/admin-auth";
+import {
+  getEmailProvider,
+  sendAdminPendingScoreEmail,
+  sendAssigneeNotificationEmail,
+} from "@/lib/mailer";
+import { upsertProfileInSheet } from "@/lib/google-sheets-shop";
+import { upsertDemoProfile } from "@/lib/shop-store";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   const startedAt = performance.now();
   const configured = isGoogleSheetsConfigured();
+  const emailProvider = getEmailProvider();
 
   try {
     if (!configured) {
@@ -33,18 +43,33 @@ export async function GET() {
           departments: DEFAULT_DEPARTMENTS,
           months: DEFAULT_MONTHS,
           statuses: DEFAULT_STATUSES,
+          assignees: [
+            { name: "จป. วิชาชีพ (ตัวอย่าง)", email: "safety@company.co.th" },
+            { name: "หัวหน้าแผนกซ่อมบำรุง (ตัวอย่าง)", email: "maintenance@company.co.th" },
+          ],
         },
         mode: "demo",
         storageProvider: getStorageProvider(),
+        emailProvider,
         sheetName: getRecordsSheetName(),
       };
       return NextResponse.json(payload);
     }
 
-    const [records, options] = await Promise.all([
-      listRecordsFromSheet(),
-      getMasterOptionsFromSheet(),
-    ]);
+    let records: SafetyRecord[];
+    try {
+      records = await listRecordsFromSheet();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("Unable to parse range")) {
+        await initializeSpreadsheet();
+        records = await listRecordsFromSheet();
+      } else {
+        throw err;
+      }
+    }
+
+    const options = await getMasterOptionsFromSheet();
 
     metric("safety.records.fetched", 1, { outcome: "success", mode: "google-sheets" });
     metric("safety.sheets.duration_ms", performance.now() - startedAt, {
@@ -56,6 +81,7 @@ export async function GET() {
       options,
       mode: "google-sheets",
       storageProvider: getStorageProvider(),
+      emailProvider,
       sheetName: getRecordsSheetName(),
       spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${getSpreadsheetId()}/edit`,
     };
@@ -91,8 +117,6 @@ export async function POST(request: Request) {
 
     const isAdmin = await isAdminAuthenticated();
 
-    // Only authenticated Admin can assign scores or custom statuses during submission.
-    // Employee submissions always start with 0 score (pending Admin review) and "Unfinish" status.
     const input: CreateSafetyRecordInput = {
       month: body.month,
       department: body.department,
@@ -107,14 +131,37 @@ export async function POST(request: Request) {
       status: isAdmin ? (body.status ?? "Unfinish") : "Unfinish",
       afterPhotoUrl: isAdmin ? (body.afterPhotoUrl ?? "") : "",
       avatarId: body.avatarId ?? "",
+      assigneeName: body.assigneeName ?? "",
+      assigneeEmail: body.assigneeEmail ?? "",
     };
 
     if (!isGoogleSheetsConfigured()) {
       const created = createDemoRecord(input);
-      return NextResponse.json({ record: created, mode: "demo" }, { status: 201 });
+      if (input.avatarId) {
+        upsertDemoProfile({
+          name: input.owner,
+          department: input.department,
+          avatarId: input.avatarId,
+        });
+      }
+      const [emailResult, adminEmailResult] = await Promise.all([
+        sendAssigneeNotificationEmail(created, "submitted"),
+        !isAdmin ? sendAdminPendingScoreEmail(created) : Promise.resolve(undefined),
+      ]);
+      return NextResponse.json(
+        { record: created, emailResult, adminEmailResult, mode: "demo" },
+        { status: 201 }
+      );
     }
 
     const created = await createRecordInSheet(input);
+    if (input.avatarId) {
+      await upsertProfileInSheet({
+        name: input.owner,
+        department: input.department,
+        avatarId: input.avatarId,
+      }).catch(() => {});
+    }
     metric("safety.records.created", 1, {
       outcome: "success",
       department: input.department.slice(0, 40),
@@ -123,8 +170,13 @@ export async function POST(request: Request) {
       operation: "create",
     });
 
+    const [emailResult, adminEmailResult] = await Promise.all([
+      sendAssigneeNotificationEmail(created, "submitted"),
+      !isAdmin ? sendAdminPendingScoreEmail(created) : Promise.resolve(undefined),
+    ]);
+
     return NextResponse.json(
-      { record: created, mode: "google-sheets" },
+      { record: created, emailResult, adminEmailResult, mode: "google-sheets" },
       { status: 201 }
     );
   } catch (error) {

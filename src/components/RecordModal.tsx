@@ -2,8 +2,9 @@
 "use client";
 
 import React, { useRef, useState } from "react";
-import { Loader2, Lock, Save, ShieldCheck, Trash2, Upload, X } from "lucide-react";
+import { Loader2, Lock, Mail, Save, ShieldCheck, Trash2, Upload, X } from "lucide-react";
 import {
+  EmailSendResult,
   MasterOptions,
   SafetyRecord,
   SafetyStatus,
@@ -16,6 +17,7 @@ interface RecordModalProps {
   record: SafetyRecord;
   options: MasterOptions;
   storageProvider: "vercel-blob" | "google-drive" | "inline-thumbnail";
+  emailProvider: "resend" | "smtp" | "none";
   isAdmin: boolean;
   onRequestAdminLogin: () => void;
   onClose: () => void;
@@ -34,6 +36,7 @@ export function RecordModal({
   record,
   options,
   storageProvider,
+  emailProvider,
   isAdmin,
   onRequestAdminLogin,
   onClose,
@@ -52,6 +55,24 @@ export function RecordModal({
   );
   const [ideaFlag, setIdeaFlag] = useState<boolean>(record.ideaFlag);
   const [bonusFlag, setBonusFlag] = useState<boolean>(record.bonusFlag);
+
+  const initialInList = options.assignees.some(
+    (a) => a.email === record.assigneeEmail
+  );
+  const [assigneeKey, setAssigneeKey] = useState<string>(
+    record.assigneeEmail
+      ? initialInList
+        ? record.assigneeEmail
+        : "__CUSTOM__"
+      : ""
+  );
+  const [customAssigneeName, setCustomAssigneeName] = useState<string>(
+    initialInList ? "" : record.assigneeName ?? ""
+  );
+  const [customAssigneeEmail, setCustomAssigneeEmail] = useState<string>(
+    initialInList ? "" : record.assigneeEmail ?? ""
+  );
+  const [notifyAssignee, setNotifyAssignee] = useState<boolean>(false);
 
   const [uploading, setUploading] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
@@ -97,6 +118,20 @@ export function RecordModal({
   async function handleSave() {
     setSaving(true);
     setErrorMsg(null);
+
+    let assigneeName = "";
+    let assigneeEmail = "";
+    if (assigneeKey === "__CUSTOM__") {
+      assigneeName = customAssigneeName.trim() || customAssigneeEmail.trim();
+      assigneeEmail = customAssigneeEmail.trim();
+    } else if (assigneeKey) {
+      const found = options.assignees.find((a) => a.email === assigneeKey);
+      if (found) {
+        assigneeName = found.name;
+        assigneeEmail = found.email;
+      }
+    }
+
     try {
       const res = await fetch(`/api/records/${encodeURIComponent(record.id)}`, {
         method: "PATCH",
@@ -109,13 +144,25 @@ export function RecordModal({
           unsafeConditionFlag,
           ideaFlag,
           bonusFlag,
+          assigneeName,
+          assigneeEmail,
+          notifyAssignee: Boolean(notifyAssignee && assigneeEmail),
         }),
       });
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json()) as {
+        error?: string;
+        emailResult?: EmailSendResult;
+      };
       if (!res.ok) {
         throw new Error(data.error || "บันทึกการแก้ไขไม่สำเร็จ");
       }
-      await onUpdated(`บันทึกคะแนน (${liveScore} คะแนน) และสถานะเรียบร้อยแล้ว`);
+      let msg = `บันทึกคะแนน (${liveScore} คะแนน) และสถานะเรียบร้อยแล้ว`;
+      if (data.emailResult?.sent && data.emailResult.recipient) {
+        msg += ` • ส่งอีเมลแจ้ง ${data.emailResult.recipient} แล้ว`;
+      } else if (notifyAssignee && data.emailResult && !data.emailResult.sent) {
+        msg += ` • (ส่งเมลไม่สำเร็จ: ${data.emailResult.error ?? "ตรวจสอบการตั้งค่าเมล"})`;
+      }
+      await onUpdated(msg);
       onClose();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "อัปเดตไม่สำเร็จ");
@@ -259,6 +306,17 @@ export function RecordModal({
                   </span>
                   <StatusBadge status={record.status} />
                 </div>
+
+                {(record.assigneeName || record.assigneeEmail) && (
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-200/80">
+                    <span className="text-xs font-semibold text-slate-600">
+                      ผู้รับผิดชอบ
+                    </span>
+                    <span className="text-xs font-bold text-indigo-700">
+                      📧 {record.assigneeName || record.assigneeEmail}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {record.correctiveAction && (
@@ -374,6 +432,70 @@ export function RecordModal({
                     </button>
                   ))}
                 </div>
+              </div>
+
+              {/* Assignee & Email Notification (Admin) */}
+              <div className="rounded-2xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
+                    <Mail className="h-4 w-4 text-indigo-600" />
+                    ผู้รับผิดชอบ / ส่งอีเมลแจ้งเตือน
+                  </label>
+                  <span className="text-[11px] font-semibold text-indigo-600">
+                    {emailProvider !== "none" ? `พร้อมส่ง (${emailProvider})` : "รอตั้งค่าเมล"}
+                  </span>
+                </div>
+
+                <select
+                  value={assigneeKey}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setAssigneeKey(nextVal);
+                    if (nextVal && nextVal !== (record.assigneeEmail ?? "")) {
+                      setNotifyAssignee(true);
+                    }
+                  }}
+                  className="w-full rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
+                >
+                  <option value="">— ไม่ระบุผู้รับผิดชอบ —</option>
+                  {options.assignees.map((a) => (
+                    <option key={a.email} value={a.email}>
+                      👤 {a.name} ({a.email})
+                    </option>
+                  ))}
+                  <option value="__CUSTOM__">✏️ พิมพ์ชื่อและอีเมลเอง...</option>
+                </select>
+
+                {assigneeKey === "__CUSTOM__" && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={customAssigneeName}
+                      onChange={(e) => setCustomAssigneeName(e.target.value)}
+                      placeholder="ชื่อผู้รับผิดชอบ"
+                      className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                    />
+                    <input
+                      type="email"
+                      value={customAssigneeEmail}
+                      onChange={(e) => setCustomAssigneeEmail(e.target.value)}
+                      placeholder="อีเมลบริษัท"
+                      className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                    />
+                  </div>
+                )}
+
+                {assigneeKey && (
+                  <label className="flex items-center gap-2 text-xs font-semibold text-indigo-900 cursor-pointer pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={notifyAssignee}
+                      onChange={(e) => setNotifyAssignee(e.target.checked)}
+                      className="h-4 w-4 accent-indigo-600"
+                    />
+                    ส่งอีเมลแจ้งผู้รับผิดชอบเมื่อกดบันทึก
+                  </label>
+                )}
               </div>
 
               {/* Corrective Action */}

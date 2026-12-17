@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ImagePlus,
   Loader2,
+  Mail,
   Rocket,
   ShieldAlert,
   ShieldCheck,
@@ -16,8 +17,10 @@ import {
 } from "lucide-react";
 import {
   CreateSafetyRecordInput,
+  EmailSendResult,
   MasterOptions,
   SafetyStatus,
+  UserProfile,
   calculateSafetyScore,
   getCurrentThaiMonth,
 } from "@/types/safety";
@@ -33,7 +36,11 @@ import { ChibiAvatar } from "./ChibiAvatar";
 interface RecordFormProps {
   options: MasterOptions;
   existingOwners: string[];
+  profiles: UserProfile[];
+  currentUserName: string;
+  onUserIdentified: (name: string) => void;
   storageProvider: "vercel-blob" | "google-drive" | "inline-thumbnail";
+  emailProvider: "resend" | "smtp" | "none";
   isAdmin: boolean;
   onSubmitSuccess: (message: string) => Promise<void>;
 }
@@ -43,7 +50,11 @@ const AVATAR_STORAGE_KEY = "safety_hero_my_avatar_v1";
 export function RecordForm({
   options,
   existingOwners,
+  profiles,
+  currentUserName,
+  onUserIdentified,
   storageProvider,
+  emailProvider,
   isAdmin,
   onSubmitSuccess,
 }: RecordFormProps) {
@@ -51,7 +62,7 @@ export function RecordForm({
   const [department, setDepartment] = useState<string>(
     options.departments[0] ?? "Grower Service"
   );
-  const [owner, setOwner] = useState<string>("");
+  const [owner, setOwner] = useState<string>(currentUserName);
   const [avatarConfig, setAvatarConfig] = useState<AvatarConfig>({
     base: "strawberry",
     hat: "hardhat",
@@ -62,6 +73,9 @@ export function RecordForm({
   const [afterPhotoUrl, setAfterPhotoUrl] = useState<string>("");
   const [description, setDescription] = useState<string>("");
   const [correctiveAction, setCorrectiveAction] = useState<string>("");
+  const [selectedAssigneeKey, setSelectedAssigneeKey] = useState<string>("");
+  const [customAssigneeName, setCustomAssigneeName] = useState<string>("");
+  const [customAssigneeEmail, setCustomAssigneeEmail] = useState<string>("");
 
   // Admin-only scoring & status fields
   const [behaviorFlag, setBehaviorFlag] = useState<boolean>(false);
@@ -79,7 +93,7 @@ export function RecordForm({
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const afterInputRef = useRef<HTMLInputElement>(null);
 
-  // Restore saved employee avatar from device storage
+  // Restore saved employee avatar from device storage or matched profile
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(AVATAR_STORAGE_KEY);
@@ -90,6 +104,28 @@ export function RecordForm({
       // Ignore storage errors
     }
   }, []);
+
+  // Auto-load saved department & 3D character when selecting an existing name
+  function handleOwnerChange(nextName: string) {
+    setOwner(nextName);
+    const cleaned = nextName.replace(/\s+/g, " ").trim().toLowerCase();
+    if (!cleaned) return;
+    const matchedProfile = profiles.find(
+      (p) => p.name.replace(/\s+/g, " ").trim().toLowerCase() === cleaned
+    );
+    if (matchedProfile) {
+      if (
+        matchedProfile.department &&
+        options.departments.includes(matchedProfile.department)
+      ) {
+        setDepartment(matchedProfile.department);
+      }
+      if (matchedProfile.avatarId) {
+        setAvatarConfig(parseAvatar(matchedProfile.avatarId, matchedProfile.name));
+      }
+      onUserIdentified(matchedProfile.name);
+    }
+  }
 
   function handleAvatarChange(next: AvatarConfig) {
     setAvatarConfig(next);
@@ -169,6 +205,21 @@ export function RecordForm({
       return;
     }
 
+    let assigneeName = "";
+    let assigneeEmail = "";
+    if (selectedAssigneeKey === "__CUSTOM__") {
+      assigneeName = customAssigneeName.trim() || customAssigneeEmail.trim();
+      assigneeEmail = customAssigneeEmail.trim();
+    } else if (selectedAssigneeKey) {
+      const found = options.assignees.find(
+        (a) => a.email === selectedAssigneeKey
+      );
+      if (found) {
+        assigneeName = found.name;
+        assigneeEmail = found.email;
+      }
+    }
+
     setSubmitting(true);
     try {
       const payload: CreateSafetyRecordInput = {
@@ -185,6 +236,8 @@ export function RecordForm({
         status: isAdmin ? status : "Unfinish",
         afterPhotoUrl: isAdmin ? afterPhotoUrl : "",
         avatarId: serializeAvatar(avatarConfig),
+        assigneeName,
+        assigneeEmail,
       };
 
       const res = await fetch("/api/records", {
@@ -193,7 +246,10 @@ export function RecordForm({
         body: JSON.stringify(payload),
       });
 
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json()) as {
+        error?: string;
+        emailResult?: EmailSendResult;
+      };
       if (!res.ok) {
         throw new Error(data.error || "ไม่สามารถบันทึกข้อมูลได้");
       }
@@ -203,17 +259,28 @@ export function RecordForm({
       setIsNearMissText(false);
       setDescription("");
       setCorrectiveAction("");
+      setSelectedAssigneeKey("");
+      setCustomAssigneeName("");
+      setCustomAssigneeEmail("");
       setBehaviorFlag(false);
       setUnsafeConditionFlag(false);
       setIdeaFlag(false);
       setBonusFlag(false);
       setStatus("Unfinish");
 
-      await onSubmitSuccess(
-        isAdmin
-          ? "บันทึกข้อมูลและปล่อยตัวเข้าสนามแข่งแล้ว!"
-          : "ส่งภารกิจเรียบร้อยแล้ว! รอ Admin ตรวจให้คะแนนแล้ววิ่งขึ้นสนามแข่งเลย!"
-      );
+      let successText = isAdmin
+        ? "บันทึกข้อมูลและปล่อยตัวเข้าสนามแข่งแล้ว!"
+        : "ส่งภารกิจเรียบร้อยแล้ว! รอ Admin ตรวจให้คะแนนแล้ววิ่งขึ้นสนามแข่งเลย!";
+
+      if (data.emailResult?.sent && data.emailResult.recipient) {
+        successText += ` • ส่งอีเมลแจ้ง ${data.emailResult.recipient} แล้ว`;
+      } else if (assigneeEmail && data.emailResult && !data.emailResult.sent) {
+        successText += ` • บันทึกผู้รับผิดชอบแล้ว (ยังไม่ได้ส่งเมล: ${data.emailResult.error ?? "รอตั้งค่าอีเมล"})`;
+      }
+
+      onUserIdentified(owner.trim());
+
+      await onSubmitSuccess(successText);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการบันทึกข้อมูล"
@@ -327,8 +394,8 @@ export function RecordForm({
             type="text"
             list="owner-suggestions"
             value={owner}
-            onChange={(e) => setOwner(e.target.value)}
-            placeholder="พิมพ์ชื่อ-นามสกุลของคุณ"
+            onChange={(e) => handleOwnerChange(e.target.value)}
+            placeholder="เลือกหรือพิมพ์ชื่อ-นามสกุลของคุณ (จำแผนกและตัวละครให้อัตโนมัติ)"
             required
             className="w-full rounded-2xl border-2 border-purple-200 bg-purple-50/30 px-3.5 py-2.5 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:border-purple-500 focus:bg-white focus:outline-none"
           />
@@ -477,6 +544,72 @@ export function RecordForm({
             className="w-full rounded-2xl border-2 border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-400 focus:bg-white focus:outline-none"
           />
         </div>
+      </div>
+
+      {/* 3. Assignee & Company Email Notification */}
+      <div className="rounded-3xl bg-white p-5 shadow-md border-2 border-indigo-100 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-8 w-8 items-center justify-center rounded-2xl bg-indigo-500 text-white shadow-sm">
+              <Mail className="h-4 w-4" />
+            </span>
+            <div>
+              <h2 className="text-base font-extrabold text-slate-800">
+                แจ้งผู้รับผิดชอบทางอีเมลบริษัท (ไม่บังคับ)
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                เลือกรายชื่อผู้รับผิดชอบเพื่อให้แอปส่งรายละเอียดเรื่องนี้เข้าอีเมลทันที
+              </p>
+            </div>
+          </div>
+          <span
+            className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+              emailProvider !== "none"
+                ? "bg-emerald-100 text-emerald-800"
+                : "bg-slate-100 text-slate-500"
+            }`}
+          >
+            {emailProvider === "resend"
+              ? "● พร้อมส่งเมล (Resend)"
+              : emailProvider === "smtp"
+              ? "● พร้อมส่งเมล (SMTP บริษัท)"
+              : "รอตั้งค่าเมลใน Vercel"}
+          </span>
+        </div>
+
+        <select
+          value={selectedAssigneeKey}
+          onChange={(e) => setSelectedAssigneeKey(e.target.value)}
+          className="w-full rounded-2xl border-2 border-indigo-200 bg-indigo-50/30 px-3.5 py-2.5 text-sm font-semibold text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
+        >
+          <option value="">— ไม่ระบุผู้รับผิดชอบ —</option>
+          {options.assignees.map((a) => (
+            <option key={a.email} value={a.email}>
+              👤 {a.name} ({a.email})
+            </option>
+          ))}
+          <option value="__CUSTOM__">✏️ พิมพ์ชื่อและอีเมลผู้รับผิดชอบเอง...</option>
+        </select>
+
+        {selectedAssigneeKey === "__CUSTOM__" && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <input
+              type="text"
+              value={customAssigneeName}
+              onChange={(e) => setCustomAssigneeName(e.target.value)}
+              placeholder="ชื่อผู้รับผิดชอบ (เช่น คุณสมศักดิ์)"
+              className="w-full rounded-2xl border-2 border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 focus:border-indigo-400 focus:bg-white focus:outline-none"
+            />
+            <input
+              type="email"
+              value={customAssigneeEmail}
+              onChange={(e) => setCustomAssigneeEmail(e.target.value)}
+              placeholder="อีเมลบริษัท (เช่น somsak@company.co.th)"
+              required
+              className="w-full rounded-2xl border-2 border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 focus:border-indigo-400 focus:bg-white focus:outline-none"
+            />
+          </div>
+        )}
       </div>
 
       {/* 4. Admin-only Scoring & Status Section */}

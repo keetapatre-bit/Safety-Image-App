@@ -9,6 +9,7 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Mail,
   RefreshCw,
   ShieldCheck,
   Smartphone,
@@ -18,6 +19,7 @@ import {
 interface SettingsViewProps {
   mode: "google-sheets" | "demo";
   storageProvider: "vercel-blob" | "google-drive" | "inline-thumbnail";
+  emailProvider: "resend" | "smtp" | "none";
   sheetName: string;
   spreadsheetUrl?: string;
   isAdmin: boolean;
@@ -29,6 +31,7 @@ interface SettingsViewProps {
 export function SettingsView({
   mode,
   storageProvider,
+  emailProvider,
   sheetName,
   spreadsheetUrl,
   isAdmin,
@@ -140,7 +143,7 @@ export function SettingsView({
           สถานะการเชื่อมต่อฐานข้อมูล (Google Sheets)
         </h2>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
             <p className="text-xs text-slate-500">โหมดฐานข้อมูล</p>
             <div className="mt-1 flex items-center gap-2">
@@ -151,12 +154,12 @@ export function SettingsView({
               />
               <span className="text-sm font-bold text-slate-900">
                 {mode === "google-sheets"
-                  ? "เชื่อมต่อ Google Sheets แล้ว (Live)"
-                  : "โหมดทดลองใช้งาน (Demo Mode)"}
+                  ? "Google Sheets (Live)"
+                  : "Demo Mode"}
               </span>
             </div>
             <p className="text-[11px] text-slate-500 mt-1">
-              แท็บข้อมูลหลัก: <code className="font-mono">{sheetName}</code>
+              แท็บหลัก: <code className="font-mono">{sheetName}</code>
             </p>
           </div>
 
@@ -166,16 +169,33 @@ export function SettingsView({
               <HardDrive className="h-4 w-4 text-emerald-600" />
               <span className="text-sm font-bold text-slate-900">
                 {storageProvider === "vercel-blob"
-                  ? "Vercel Blob Storage"
+                  ? "Vercel Blob"
                   : storageProvider === "google-drive"
-                  ? "Google Drive Folder"
-                  : "Inline Thumbnail (โหมดพื้นฐาน)"}
+                  ? "Google Drive"
+                  : "Inline Thumbnail"}
               </span>
             </div>
             <p className="text-[11px] text-slate-500 mt-1">
               {storageProvider === "inline-thumbnail"
-                ? "แนะนำเปิด Vercel Blob เพื่อเก็บรูปความละเอียดสูง"
-                : "พร้อมอัปโหลดรูปความละเอียดสูงจากกล้องมือถือ"}
+                ? "แนะนำเปิด Vercel Blob"
+                : "พร้อมอัปโหลดรูปความละเอียดสูง"}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+            <p className="text-xs text-slate-500">ระบบแจ้งเตือนอีเมล</p>
+            <div className="mt-1 flex items-center gap-2">
+              <Mail className="h-4 w-4 text-indigo-600" />
+              <span className="text-sm font-bold text-slate-900">
+                {emailProvider === "resend"
+                  ? "Resend API (พร้อมส่ง)"
+                  : emailProvider === "smtp"
+                  ? "SMTP บริษัท (พร้อมส่ง)"
+                  : "ยังไม่ตั้งค่า"}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500 mt-1">
+              เพิ่มรายชื่อผู้รับผิดชอบในแท็บ <code className="font-mono">choice</code> (คอลัมน์ G–H)
             </p>
           </div>
         </div>
@@ -271,6 +291,19 @@ export function SettingsView({
                 BLOB_READ_WRITE_TOKEN
               </code>{" "}
               — (แนะนำ) เปิดใช้ที่ Vercel Dashboard &rarr; Storage &rarr; Blob เพื่อเก็บรูปภาพ
+            </span>
+          </li>
+          <li className="flex items-start gap-2">
+            <CheckCircle2 className="h-4 w-4 text-indigo-600 shrink-0 mt-0.5" />
+            <span>
+              <code className="font-mono font-semibold text-slate-900">
+                RESEND_API_KEY
+              </code>{" "}
+              (หรือ{" "}
+              <code className="font-mono font-semibold text-slate-900">
+                SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASS
+              </code>
+              ) — สำหรับส่งอีเมลแจ้งเตือนผู้รับผิดชอบอัตโนมัติ
             </span>
           </li>
         </ul>

@@ -8,6 +8,7 @@ import {
 } from "@/lib/google-sheets";
 import { deleteDemoRecord, updateDemoRecord } from "@/lib/demo-store";
 import { isAdminAuthenticated } from "@/lib/admin-auth";
+import { sendAssigneeNotificationEmail } from "@/lib/mailer";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +35,10 @@ export async function PATCH(
       if (!updated) {
         return NextResponse.json({ error: "ไม่พบรายการที่ต้องการแก้ไข" }, { status: 404 });
       }
-      return NextResponse.json({ record: updated, mode: "demo" });
+      const emailResult = body.notifyAssignee
+        ? await sendAssigneeNotificationEmail(updated, "reassigned")
+        : undefined;
+      return NextResponse.json({ record: updated, emailResult, mode: "demo" });
     }
 
     const updated = await updateRecordInSheet(id, body);
@@ -47,7 +51,15 @@ export async function PATCH(
       operation: "update",
     });
 
-    return NextResponse.json({ record: updated, mode: "google-sheets" });
+    const emailResult = body.notifyAssignee
+      ? await sendAssigneeNotificationEmail(updated, "reassigned")
+      : undefined;
+
+    return NextResponse.json({
+      record: updated,
+      emailResult,
+      mode: "google-sheets",
+    });
   } catch (error) {
     metric("safety.records.updated", 1, { outcome: "error" });
     const message =

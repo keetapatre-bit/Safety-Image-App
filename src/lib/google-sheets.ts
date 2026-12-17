@@ -1,6 +1,8 @@
 import { google } from "googleapis";
 import { Readable } from "stream";
+import { ensureShopTabsInitialized } from "@/lib/google-sheets-shop";
 import {
+  AssigneeOption,
   CHECK_MARK,
   CreateSafetyRecordInput,
   DEFAULT_DEPARTMENTS,
@@ -33,6 +35,8 @@ const RECORD_HEADERS = [
   "สร้างเมื่อ",
   "อัปเดตล่าสุด",
   "ตัวละคร",
+  "ผู้รับผิดชอบ",
+  "อีเมลผู้รับผิดชอบ",
 ];
 
 export function getRecordsSheetName(): string {
@@ -180,16 +184,17 @@ export async function initializeSpreadsheet(): Promise<{
     }
   }
 
-  // Ensure header row on records sheet
+  // Ensure header row on records sheet (A1:S1)
   const existingHeaders = await sheets.spreadsheets.values.get({
     spreadsheetId,
-    range: `${escapeSheetName(recordsSheetName)}!A1:Q1`,
+    range: `${escapeSheetName(recordsSheetName)}!A1:S1`,
   });
 
-  if (!existingHeaders.data.values || existingHeaders.data.values.length === 0) {
+  const headerRow = existingHeaders.data.values?.[0] ?? [];
+  if (headerRow.length === 0) {
     await sheets.spreadsheets.values.update({
       spreadsheetId,
-      range: `${escapeSheetName(recordsSheetName)}!A1:Q1`,
+      range: `${escapeSheetName(recordsSheetName)}!A1:S1`,
       valueInputOption: "RAW",
       requestBody: { values: [RECORD_HEADERS] },
     });
@@ -257,12 +262,20 @@ export async function initializeSpreadsheet(): Promise<{
         requestBody: { requests: styleRequests },
       });
     }
+  } else if (headerRow.length < RECORD_HEADERS.length) {
+    // Upgrade existing sheets seamlessly by adding new columns (Q: ตัวละคร, R: ผู้รับผิดชอบ, S: อีเมลผู้รับผิดชอบ)
+    await sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: `${escapeSheetName(recordsSheetName)}!A1:S1`,
+      valueInputOption: "RAW",
+      requestBody: { values: [RECORD_HEADERS] },
+    });
   }
 
-  // Ensure choice tab has default departments, months, statuses
+  // Ensure choice tab has default departments, months, statuses, and assignee headers
   const existingChoice = await sheets.spreadsheets.values.get({
     spreadsheetId,
-    range: `${escapeSheetName(choiceSheetName)}!A1:E30`,
+    range: `${escapeSheetName(choiceSheetName)}!A1:H30`,
   });
 
   if (!existingChoice.data.values || existingChoice.data.values.length === 0) {
@@ -279,19 +292,34 @@ export async function initializeSpreadsheet(): Promise<{
         DEFAULT_MONTHS[i] ?? "",
         "",
         DEFAULT_STATUSES[i] ?? "",
+        "",
+        i === 0 ? "ชื่อผู้รับผิดชอบ" : "",
+        i === 0 ? "อีเมลผู้รับผิดชอบ" : "",
       ]);
     }
     await sheets.spreadsheets.values.update({
       spreadsheetId,
-      range: `${escapeSheetName(choiceSheetName)}!A1:E${maxLen}`,
+      range: `${escapeSheetName(choiceSheetName)}!A1:H${maxLen}`,
       valueInputOption: "RAW",
       requestBody: { values: choiceRows },
     });
+  } else {
+    const firstRow = existingChoice.data.values[0] ?? [];
+    if (!firstRow[6] && !firstRow[7]) {
+      await sheets.spreadsheets.values.update({
+        spreadsheetId,
+        range: `${escapeSheetName(choiceSheetName)}!G1:H1`,
+        valueInputOption: "RAW",
+        requestBody: { values: [["ชื่อผู้รับผิดชอบ", "อีเมลผู้รับผิดชอบ"]] },
+      });
+    }
   }
+
+  const shopTabsCreated = await ensureShopTabsInitialized();
 
   return {
     spreadsheetTitle: meta.data.properties?.title || "Safety Image Database",
-    createdTabs,
+    createdTabs: [...createdTabs, ...shopTabsCreated],
     spreadsheetUrl:
       meta.data.spreadsheetUrl ||
       `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
@@ -306,7 +334,7 @@ export async function getMasterOptionsFromSheet(): Promise<MasterOptions> {
   try {
     const res = await sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${escapeSheetName(choiceSheetName)}!A1:E100`,
+      range: `${escapeSheetName(choiceSheetName)}!A1:H100`,
     });
     const rows = res.data.values ?? [];
 
@@ -334,16 +362,33 @@ export async function getMasterOptionsFromSheet(): Promise<MasterOptions> {
       )
     );
 
+    const seenEmails = new Set<string>();
+    const assignees: AssigneeOption[] = [];
+    for (const r of rows) {
+      const name = (r[6] ?? "").toString().trim();
+      const email = (r[7] ?? "").toString().trim();
+      if (!email || !email.includes("@")) continue;
+      const lower = email.toLowerCase();
+      if (seenEmails.has(lower)) continue;
+      seenEmails.add(lower);
+      assignees.push({
+        name: name || email,
+        email,
+      });
+    }
+
     return {
       departments: departments.length > 0 ? departments : DEFAULT_DEPARTMENTS,
       months: months.length > 0 ? months : DEFAULT_MONTHS,
       statuses: statuses.length > 0 ? statuses : DEFAULT_STATUSES,
+      assignees,
     };
   } catch {
     return {
       departments: DEFAULT_DEPARTMENTS,
       months: DEFAULT_MONTHS,
       statuses: DEFAULT_STATUSES,
+      assignees: [],
     };
   }
 }
@@ -355,7 +400,7 @@ export async function listRecordsFromSheet(): Promise<SafetyRecord[]> {
 
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId,
-    range: `${escapeSheetName(sheetName)}!A2:Q5000`,
+    range: `${escapeSheetName(sheetName)}!A2:S5000`,
     valueRenderOption: "FORMATTED_VALUE",
   });
 
@@ -396,6 +441,8 @@ export async function listRecordsFromSheet(): Promise<SafetyRecord[]> {
     const createdAt = (r[14] ?? "").toString().trim() || "";
     const updatedAt = (r[15] ?? "").toString().trim() || "";
     const avatarId = (r[16] ?? "").toString().trim() || undefined;
+    const assigneeName = (r[17] ?? "").toString().trim() || undefined;
+    const assigneeEmail = (r[18] ?? "").toString().trim() || undefined;
 
     records.push({
       id,
@@ -416,6 +463,8 @@ export async function listRecordsFromSheet(): Promise<SafetyRecord[]> {
       createdAt,
       updatedAt,
       avatarId,
+      assigneeName,
+      assigneeEmail,
     });
   }
 
@@ -455,11 +504,13 @@ export async function createRecordInSheet(
     now,
     now,
     (input.avatarId ?? "").trim(),
+    (input.assigneeName ?? "").trim(),
+    (input.assigneeEmail ?? "").trim(),
   ];
 
   const appendRes = await sheets.spreadsheets.values.append({
     spreadsheetId,
-    range: `${escapeSheetName(sheetName)}!A:Q`,
+    range: `${escapeSheetName(sheetName)}!A:S`,
     valueInputOption: "USER_ENTERED",
     insertDataOption: "INSERT_ROWS",
     requestBody: { values: [rowValues] },
@@ -498,6 +549,8 @@ export async function createRecordInSheet(
     createdAt: now,
     updatedAt: now,
     avatarId: input.avatarId?.trim() || undefined,
+    assigneeName: input.assigneeName?.trim() || undefined,
+    assigneeEmail: input.assigneeEmail?.trim() || undefined,
   };
 }
 
@@ -545,6 +598,14 @@ export async function updateRecordInSheet(
       input.afterPhotoUrl !== undefined
         ? input.afterPhotoUrl.trim()
         : target.afterPhotoUrl,
+    assigneeName:
+      input.assigneeName !== undefined
+        ? input.assigneeName.trim() || undefined
+        : target.assigneeName,
+    assigneeEmail:
+      input.assigneeEmail !== undefined
+        ? input.assigneeEmail.trim() || undefined
+        : target.assigneeEmail,
     updatedAt: now,
   };
 
@@ -568,11 +629,13 @@ export async function updateRecordInSheet(
     updated.createdAt || now,
     updated.updatedAt,
     updated.avatarId ?? "",
+    updated.assigneeName ?? "",
+    updated.assigneeEmail ?? "",
   ];
 
   await sheets.spreadsheets.values.update({
     spreadsheetId,
-    range: `${escapeSheetName(sheetName)}!A${target.rowNumber}:Q${target.rowNumber}`,
+    range: `${escapeSheetName(sheetName)}!A${target.rowNumber}:S${target.rowNumber}`,
     valueInputOption: "USER_ENTERED",
     requestBody: { values: [rowValues] },
   });
